@@ -8,9 +8,8 @@ package clingo
 #include <clingo.h>
 
 // These helpers only construct C arguments. All solving is performed by libclingo.
-static bool new_control(char const *models, clingo_control_t **ctl) {
-    char const *args[] = {models};
-    return clingo_control_new(args, 1, NULL, NULL, 20, ctl);
+static bool new_control(char **args, size_t count, clingo_control_t **ctl) {
+    return clingo_control_new((char const * const *)args, count, NULL, NULL, 20, ctl);
 }
 static bool ground_base(clingo_control_t *ctl) {
     clingo_part_t const part = {"base", NULL, 0};
@@ -35,10 +34,24 @@ func solveNative(ctx context.Context, req Request) (result Result, err error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	arg := C.CString("--models=" + strconv.Itoa(req.MaxModels))
-	defer C.free(unsafe.Pointer(arg))
+	options := []string{"--models=" + strconv.Itoa(req.MaxModels)}
+	if req.StatisticsLevel > 0 {
+		options = append(options, "--stats="+strconv.Itoa(req.StatisticsLevel))
+	}
+	options = append(options, req.Options...)
+	// The argument vector and strings are all C-owned, not Go pointers.
+	raw := C.malloc(C.size_t(len(options)) * C.size_t(unsafe.Sizeof(uintptr(0))))
+	if raw == nil {
+		return Result{}, errors.New("clingo: allocate arguments")
+	}
+	defer C.free(raw)
+	args := unsafe.Slice((**C.char)(raw), len(options))
+	for i, option := range options {
+		args[i] = C.CString(option)
+		defer C.free(unsafe.Pointer(args[i]))
+	}
 	var ctl *C.clingo_control_t
-	if !bool(C.new_control(arg, &ctl)) {
+	if !bool(C.new_control((**C.char)(raw), C.size_t(len(args)), &ctl)) {
 		return Result{}, nativeError("create control")
 	}
 	defer C.clingo_control_free(ctl)
@@ -68,6 +81,9 @@ func solveNative(ctx context.Context, req Request) (result Result, err error) {
 	defer func() {
 		if !bool(C.clingo_solve_handle_close(handle)) {
 			err = errors.Join(err, nativeError("close solve"))
+		}
+		if err == nil && req.StatisticsLevel > 0 {
+			result.Statistics, err = copyStatistics(ctl)
 		}
 		if err != nil {
 			result = Result{}
@@ -104,6 +120,16 @@ func solveNative(ctx context.Context, req Request) (result Result, err error) {
 		if model == nil {
 			break
 		}
+		// Optimization modes can yield more models than Clingo's native model
+		// limit counts. Enforce the public result limit independently.
+		if len(result.Models) == req.MaxModels {
+			if !bool(C.clingo_solve_handle_cancel(handle)) {
+				return Result{}, nativeError("stop at model cap")
+			}
+			result.Status = Satisfiable
+			result.Exhausted = false
+			return result, nil
+		}
 		copied, e := copyModel(model)
 		if e != nil {
 			return Result{}, e
@@ -136,7 +162,25 @@ func copyModel(model *C.clingo_model_t) (Model, error) {
 	if !bool(C.clingo_model_symbols_size(model, show, &size)) {
 		return Model{}, nativeError("count model symbols")
 	}
-	result := Model{Symbols: make([]string, 0)}
+	result := Model{Symbols: make([]string, 0), TypedSymbols: make([]Symbol, 0), Cost: make([]int64, 0)}
+	var costSize C.size_t
+	if !bool(C.clingo_model_cost_size(model, &costSize)) {
+		return Model{}, nativeError("count model costs")
+	}
+	if costSize > 0 {
+		costs := make([]C.int64_t, int(costSize))
+		if !bool(C.clingo_model_cost(model, &costs[0], costSize)) {
+			return Model{}, nativeError("read model costs")
+		}
+		for _, cost := range costs {
+			result.Cost = append(result.Cost, int64(cost))
+		}
+	}
+	var proven C.bool
+	if !bool(C.clingo_model_optimality_proven(model, &proven)) {
+		return Model{}, nativeError("read model optimality")
+	}
+	result.OptimalityProven = bool(proven)
 	if size == 0 {
 		return result, nil
 	}
@@ -144,6 +188,11 @@ func copyModel(model *C.clingo_model_t) (Model, error) {
 	if !bool(C.clingo_model_symbols(model, show, &symbols[0], size)) {
 		return Model{}, nativeError("read model symbols")
 	}
+	type entry struct {
+		text   string
+		symbol Symbol
+	}
+	entries := make([]entry, 0, len(symbols))
 	for _, symbol := range symbols {
 		var length C.size_t
 		if !bool(C.clingo_symbol_to_string_size(symbol, &length)) {
@@ -153,9 +202,17 @@ func copyModel(model *C.clingo_model_t) (Model, error) {
 		if !bool(C.clingo_symbol_to_string(symbol, (*C.char)(unsafe.Pointer(&buf[0])), length)) {
 			return Model{}, nativeError("format symbol")
 		}
-		result.Symbols = append(result.Symbols, string(buf[:len(buf)-1]))
+		typed, err := copySymbol(symbol)
+		if err != nil {
+			return Model{}, err
+		}
+		entries = append(entries, entry{string(buf[:len(buf)-1]), typed})
 	}
-	sort.Strings(result.Symbols)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].text < entries[j].text })
+	for _, entry := range entries {
+		result.Symbols = append(result.Symbols, entry.text)
+		result.TypedSymbols = append(result.TypedSymbols, entry.symbol)
+	}
 	return result, nil
 }
 
