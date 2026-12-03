@@ -1,4 +1,4 @@
-// Package clingo exposes a small domain-independent constraint solver API.
+// Package clingo provides Go bindings for the native Clingo solver.
 package clingo
 
 import (

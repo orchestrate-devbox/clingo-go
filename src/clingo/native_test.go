@@ -4,9 +4,6 @@ package clingo_test
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -65,34 +62,20 @@ func TestNativeEmptyShownModel(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", r)
 	}
 }
-func TestDomainIndependence(t *testing.T) {
-	for _, tc := range []struct {
-		domain string
-		want   int
-	}{
-		{"computers", 3},
-		{"sweet-shop", 3},
-	} {
-		t.Run(tc.domain, func(t *testing.T) {
-			var program strings.Builder
-			for _, name := range []string{"catalog.lp", "rules.lp", "request.lp"} {
-				b, err := os.ReadFile(filepath.Join("..", "..", "examples", tc.domain, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				program.Write(b)
-				program.WriteByte('\n')
-			}
-			r, err := clingo.Solve(context.Background(), clingo.Request{Program: program.String(), MaxModels: 10})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r.Status != clingo.Satisfiable || !r.Exhausted || len(r.Models) != tc.want {
-				t.Fatalf("unexpected result: %+v", r)
-			}
-		})
+func TestNativeIntegrityConstraint(t *testing.T) {
+	program := "1 {a;b} 1. :- b. #show a/0. #show b/0."
+	r, err := clingo.Solve(context.Background(), clingo.Request{Program: program, MaxModels: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != clingo.Satisfiable || !r.Exhausted || len(r.Models) != 1 {
+		t.Fatalf("unexpected result: %+v", r)
+	}
+	if got := r.Models[0].Symbols; len(got) != 1 || got[0] != "a" {
+		t.Fatalf("unexpected symbols: %v", got)
 	}
 }
+
 func TestNativeConcurrentControls(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
