@@ -73,19 +73,26 @@ func Solve(ctx context.Context, req Request) (Result, error) {
 	if strings.TrimSpace(req.Program) == "" || strings.ContainsRune(req.Program, 0) || req.MaxModels < 1 {
 		return Result{}, fmt.Errorf("%w: nonempty NUL-free program and positive model cap required", ErrInvalidRequest)
 	}
-	if req.StatisticsLevel < 0 || req.StatisticsLevel > 2 {
-		return Result{}, fmt.Errorf("%w: statistics level must be 0, 1 or 2", ErrInvalidRequest)
+	if err := validateOptions(req.Options, req.StatisticsLevel); err != nil {
+		return Result{}, err
 	}
-	for _, opt := range req.Options {
+	return solveNative(ctx, req)
+}
+
+func validateOptions(options []string, level int) error {
+	if level < 0 || level > 2 {
+		return fmt.Errorf("%w: statistics level must be 0, 1 or 2", ErrInvalidRequest)
+	}
+	for _, opt := range options {
 		name, _, _ := strings.Cut(opt, "=")
 		if !strings.HasPrefix(name, "--") || len(name) <= 2 || strings.ContainsAny(name, " \t\r\n") || strings.ContainsRune(opt, 0) {
-			return Result{}, fmt.Errorf("%w: use long options in --name=value form", ErrInvalidRequest)
+			return fmt.Errorf("%w: use long options in --name=value form", ErrInvalidRequest)
 		}
 		for _, reserved := range []string{"--models", "--stats", "--help", "--version", "--mode"} {
 			if strings.HasPrefix(reserved, name) {
-				return Result{}, fmt.Errorf("%w: reserved option %s", ErrInvalidRequest, name)
+				return fmt.Errorf("%w: reserved option %s", ErrInvalidRequest, name)
 			}
 		}
 	}
-	return solveNative(ctx, req)
+	return nil
 }

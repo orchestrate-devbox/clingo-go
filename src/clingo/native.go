@@ -34,25 +34,9 @@ func solveNative(ctx context.Context, req Request) (result Result, err error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	options := []string{"--models=" + strconv.Itoa(req.MaxModels)}
-	if req.StatisticsLevel > 0 {
-		options = append(options, "--stats="+strconv.Itoa(req.StatisticsLevel))
-	}
-	options = append(options, req.Options...)
-	// The argument vector and strings are all C-owned, not Go pointers.
-	raw := C.malloc(C.size_t(len(options)) * C.size_t(unsafe.Sizeof(uintptr(0))))
-	if raw == nil {
-		return Result{}, errors.New("clingo: allocate arguments")
-	}
-	defer C.free(raw)
-	args := unsafe.Slice((**C.char)(raw), len(options))
-	for i, option := range options {
-		args[i] = C.CString(option)
-		defer C.free(unsafe.Pointer(args[i]))
-	}
-	var ctl *C.clingo_control_t
-	if !bool(C.new_control((**C.char)(raw), C.size_t(len(args)), &ctl)) {
-		return Result{}, nativeError("create control")
+	ctl, e := createControl(req)
+	if e != nil {
+		return Result{}, e
 	}
 	defer C.clingo_control_free(ctl)
 
@@ -73,9 +57,41 @@ func solveNative(ctx context.Context, req Request) (result Result, err error) {
 		return Result{}, e
 	}
 
+	return runNativeSolve(ctx, ctl, req, nil)
+}
+
+func createControl(req Request) (*C.clingo_control_t, error) {
+	options := []string{"--models=" + strconv.Itoa(req.MaxModels)}
+	if req.StatisticsLevel > 0 {
+		options = append(options, "--stats="+strconv.Itoa(req.StatisticsLevel))
+	}
+	options = append(options, req.Options...)
+	// The argument vector and strings are all C-owned, not Go pointers.
+	raw := C.malloc(C.size_t(len(options)) * C.size_t(unsafe.Sizeof(uintptr(0))))
+	if raw == nil {
+		return nil, errors.New("clingo: allocate arguments")
+	}
+	defer C.free(raw)
+	args := unsafe.Slice((**C.char)(raw), len(options))
+	for i, option := range options {
+		args[i] = C.CString(option)
+		defer C.free(unsafe.Pointer(args[i]))
+	}
+	var ctl *C.clingo_control_t
+	if !bool(C.new_control((**C.char)(raw), C.size_t(len(args)), &ctl)) {
+		return nil, nativeError("create control")
+	}
+	return ctl, nil
+}
+
+func runNativeSolve(ctx context.Context, ctl *C.clingo_control_t, req Request, assumptions []C.clingo_literal_t) (result Result, err error) {
+	var literals *C.clingo_literal_t
+	if len(assumptions) > 0 {
+		literals = &assumptions[0]
+	}
 	var handle *C.clingo_solve_handle_t
 	mode := C.clingo_solve_mode_bitset_t(C.clingo_solve_mode_yield | C.clingo_solve_mode_async)
-	if !bool(C.clingo_control_solve(ctl, mode, nil, 0, nil, nil, &handle)) {
+	if !bool(C.clingo_control_solve(ctl, mode, literals, C.size_t(len(assumptions)), nil, nil, &handle)) {
 		return Result{}, nativeError("start solve")
 	}
 	defer func() {
