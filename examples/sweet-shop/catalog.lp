@@ -1,0 +1,13 @@
+base(ice_cream).
+base(frozen_yogurt).
+base(float).
+topping(chocolate).
+topping(gummy).
+topping(sprinkles).
+allowed(ice_cream,chocolate).
+allowed(ice_cream,gummy).
+allowed(ice_cream,sprinkles).
+allowed(frozen_yogurt,gummy).
+allowed(frozen_yogurt,sprinkles).
+allowed(float,chocolate).
+forbidden_pair(chocolate,gummy).
